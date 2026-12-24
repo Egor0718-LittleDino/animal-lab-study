@@ -12,6 +12,8 @@
   const K_ESSAY = "ndmc_lab_essay_v1";
   const K_MATCH = "ndmc_lab_match_v1";
   const K_THEME = "ndmc_lab_theme_v1";
+  const K_VOL = "ndmc_lab_vol_v1";
+  const K_MUTE = "ndmc_lab_mute_v1";
 
   const load = (k, d) => {
     try {
@@ -135,6 +137,151 @@
     render();
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
+
+  /* ===================== VOLUME & STUDY SFX ===================== */
+  const VOL_SVG_ON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/></svg>';
+  const VOL_SVG_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>';
+  const clampVol = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(0, Math.min(1, Math.round(n * 100) / 100)) : 0.75;
+  };
+  const LabAudio = {
+    vol: clampVol(load(K_VOL, 0.75)),
+    muted: Boolean(load(K_MUTE, false)),
+    prevVol: 0.75,
+    ctx: null,
+    eff() {
+      return this.muted ? 0 : this.vol;
+    },
+    syncMedia() {
+      const v = this.eff();
+      document.querySelectorAll("audio,video").forEach((el) => {
+        try {
+          el.volume = v;
+          el.muted = v <= 0.001;
+        } catch (_) {}
+      });
+    },
+    syncUI() {
+      const pct = Math.round(this.eff() * 100);
+      const isMuted = this.muted || this.vol <= 0.001;
+      document.querySelectorAll(".vol-ctl").forEach((box) => {
+        box.classList.toggle("muted", isMuted);
+        const mb = box.querySelector(".vol-mute");
+        if (mb) {
+          mb.innerHTML = isMuted ? VOL_SVG_OFF : VOL_SVG_ON;
+          mb.setAttribute("aria-pressed", String(!isMuted));
+          mb.title = isMuted ? "點擊取消靜音" : "點擊靜音";
+        }
+        const rg = box.querySelector(".vol-range");
+        if (rg && Number(rg.value) !== pct) rg.value = String(pct);
+        const lb = box.querySelector(".vol-pct");
+        if (lb) lb.textContent = pct + "%";
+      });
+    },
+    setVolume(v, preview) {
+      this.vol = clampVol(v);
+      if (this.vol > 0.02) {
+        this.prevVol = this.vol;
+        if (this.muted) {
+          this.muted = false;
+          save(K_MUTE, false);
+        }
+      }
+      save(K_VOL, this.vol);
+      this.syncMedia();
+      this.syncUI();
+      if (preview && this.eff() > 0.02) this.play("step");
+      return this.eff();
+    },
+    toggleMute() {
+      if (!this.muted && this.vol > 0.001) {
+        this.prevVol = this.vol;
+        this.muted = true;
+        save(K_MUTE, true);
+      } else {
+        this.muted = false;
+        if (this.vol <= 0.001) {
+          this.vol = this.prevVol || 0.75;
+          save(K_VOL, this.vol);
+        }
+        save(K_MUTE, false);
+        this.play("step");
+      }
+      this.syncMedia();
+      this.syncUI();
+      return !this.muted;
+    },
+    play(kind) {
+      const v = this.eff();
+      if (v <= 0.005) return;
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        if (!this.ctx) this.ctx = new AC();
+        if (this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
+        const now = this.ctx.currentTime;
+        const note = (freq, start, dur, type, amp) => {
+          const osc = this.ctx.createOscillator();
+          const g = this.ctx.createGain();
+          osc.type = type || "sine";
+          osc.frequency.setValueAtTime(freq, now + start);
+          const peak = Math.max(0.0005, amp * v);
+          g.gain.setValueAtTime(0.0001, now + start);
+          g.gain.linearRampToValueAtTime(peak, now + start + 0.012);
+          g.gain.exponentialRampToValueAtTime(0.0001, now + start + dur);
+          osc.connect(g);
+          g.connect(this.ctx.destination);
+          osc.start(now + start);
+          osc.stop(now + start + dur + 0.02);
+        };
+        if (kind === "ok") {
+          note(587.33, 0, 0.11, "sine", 0.16);
+          note(880, 0.07, 0.16, "sine", 0.15);
+        } else if (kind === "group") {
+          note(523.25, 0, 0.11, "sine", 0.15);
+          note(659.25, 0.07, 0.12, "sine", 0.15);
+          note(783.99, 0.14, 0.2, "sine", 0.16);
+        } else if (kind === "bad") {
+          note(240, 0, 0.14, "triangle", 0.14);
+          note(196, 0.08, 0.16, "triangle", 0.12);
+        } else {
+          note(660, 0, 0.08, "sine", 0.12);
+        }
+      } catch (_) {}
+    },
+    init() {
+      if (this.vol > 0.05) this.prevVol = this.vol;
+      const mount = document.getElementById("lab-vol-mount");
+      if (!mount) return;
+      const pct = Math.round(this.eff() * 100);
+      const isMuted = this.muted || this.vol <= 0.001;
+      mount.innerHTML = `<div class="vol-ctl${isMuted ? " muted" : ""}" role="group" aria-label="音量大小調節">
+        <button type="button" class="vol-mute" data-vol-mute aria-label="音效靜音開關" aria-pressed="${!isMuted}" title="${isMuted ? "點擊取消靜音" : "點擊靜音"}">${isMuted ? VOL_SVG_OFF : VOL_SVG_ON}</button>
+        <button type="button" class="vol-step" data-vstep="-10" aria-label="降低音量">−</button>
+        <input type="range" class="vol-range" min="0" max="100" step="1" value="${pct}" aria-label="音量大小">
+        <button type="button" class="vol-step" data-vstep="10" aria-label="提高音量">＋</button>
+        <span class="vol-pct" aria-live="polite">${pct}%</span>
+      </div>`;
+      mount.addEventListener("click", (e) => {
+        if (e.target.closest("[data-vol-mute]")) {
+          this.toggleMute();
+          return;
+        }
+        const sb = e.target.closest("[data-vstep]");
+        if (sb) {
+          const base = this.muted ? 0 : Math.round(this.vol * 100);
+          this.setVolume((base + Number(sb.dataset.vstep || 0)) / 100, true);
+        }
+      });
+      mount.addEventListener("input", (e) => {
+        const rg = e.target.closest(".vol-range");
+        if (rg) this.setVolume(Number(rg.value) / 100, false);
+      });
+      this.syncMedia();
+    },
+  };
+  window.LabAudio = LabAudio;
 
   /* ===================== THEME ===================== */
   function initTheme() {
@@ -467,12 +614,16 @@
         ms.selRight = null;
         if (ms.matched.size === ms.left.length && !ms.reported) {
           ms.reported = true;
+          LabAudio.play("group");
           state.matchDone[ms.unitId] = (state.matchDone[ms.unitId] || 0) + 1;
           persistAll();
           const u = unitById(ms.unitId);
           if (window.FishSync) window.FishSync.track("match", { unit: u.code, pairs: ms.left.length });
+        } else {
+          LabAudio.play("ok");
         }
       } else {
+        LabAudio.play("bad");
         ms.wrongPair = { l: ms.selLeft, r: ms.selRight };
         ms.feedback = { ok: false, text: "左右兩項不屬於同一考點，請重新核對關鍵字。" };
         ms.selLeft = null;
@@ -568,6 +719,7 @@
     if (!q) return;
     const already = state.mcqAns[qid];
     const ok = idx === q.ans;
+    LabAudio.play(ok ? "ok" : "bad");
     state.mcqAns[qid] = { chosen: idx, ok, ts: Date.now() };
     if (!ok) {
       state.wrongMcq[qid] = (state.wrongMcq[qid] || 0) + 1;
@@ -1362,6 +1514,7 @@
       if (el.dataset.essayRate) {
         const id = el.dataset.essayRate;
         const rate = el.dataset.rate;
+        LabAudio.play(rate === "mastered" ? "ok" : "step");
         const prev = state.essayState[id] && state.essayState[id].status;
         state.essayState[id] = Object.assign({ status: "", checks: [], draft: "" }, state.essayState[id], { status: rate });
         persistAll();
@@ -1405,6 +1558,7 @@
       if (el.dataset.orderCheck) {
         const ans = ORDER_MODES[state.orderMode].answer;
         const ok = ans.length === state.orderPicked.length && ans.every((v, i) => v === state.orderPicked[i]);
+        LabAudio.play(ok ? "group" : "bad");
         state.orderResult = { ok };
         if (ok && window.FishSync) window.FishSync.track("tool", { unit: "U1" });
         render();
@@ -1442,6 +1596,7 @@
       if (el.dataset.earCheck) {
         const got = earCurrentTotal();
         const ok = got === state.earTarget;
+        LabAudio.play(ok ? "group" : "bad");
         state.earFeedback = ok
           ? { ok: true, msg: `完全正確！這正是 ${state.earTarget} 號小鼠的剪耳標記，已計入魚堡進度！` }
           : { ok: false, msg: `目前點選加總為 ${got} 號，目標是 ${state.earTarget} 號（提示：右耳個位 1/2/3，左耳十位 10/20/30/50）。` };
@@ -1526,6 +1681,7 @@
 
   function boot() {
     initTheme();
+    LabAudio.init();
     bindGlobalEvents();
     render();
     if (window.FishSync) window.FishSync.init("fish-sync-bar");
